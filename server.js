@@ -18,45 +18,38 @@ const LINK_LABELS = { github: 'GitHub', linkedin: 'LinkedIn', website: 'Website'
 app.use(express.json({ limit: '20kb' }));
 app.use(express.static(path.join(__dirname, 'public')));
 
-// ------------------------------------------------------------------ text helpers (all done)
+// ------------------------------------------------------------------ text helpers
 
-// Trim, turn control characters into spaces and squeeze runs of spaces: "  Ananya   Rao " -> "Ananya Rao".
 function cleanText(value) {
   if (typeof value !== 'string') return '';
   return value.replace(/[\u0000-\u001f\u007f]/g, ' ').replace(/\s+/g, ' ').trim();
 }
 
-// "Ananya Rao" -> "AR", "Kiran" -> "K". [...word] keeps a letter such as an accented one or an emoji whole.
 function initialsOf(name) {
   const words = name.split(' ').filter(Boolean);
+  if (!words.length) return '';
   const first = [...words[0]][0] || '';
   const last = words.length > 1 ? [...words[words.length - 1]][0] : '';
   return (first + last).toUpperCase();
 }
 
-// "Ananya Rao" -> "ananya-rao-4f2a": safe in an address, with 4 random characters so two people
-// with the same name never share a page.
 function slugify(name) {
-  const base = name.normalize('NFKD').replace(/[̀-ͯ]/g, '').toLowerCase()
+  const base = name.normalize('NFKD').replace(/[\u0300-\u036f]/g, '').toLowerCase()
     .replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 40) || 'profile';
   return `${base}-${crypto.randomBytes(2).toString('hex')}`;
 }
 
-// The same name always gets the same colour.
 function colorFor(name) {
   let hash = 0;
   for (const ch of name) hash = (hash * 31 + ch.codePointAt(0)) >>> 0;
   return COLORS[hash % COLORS.length];
 }
 
-// Make any text safe inside HTML: & < > " ' become entities, so typed tags show as text.
 function escapeHtml(value) {
   const entities = { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' };
   return String(value).replace(/[&<>"']/g, (ch) => entities[ch]);
 }
 
-// A web address we are happy to link to: http or https only (never javascript: or data:),
-// and, when hosts is given, only on those sites. Returns the cleaned address, or null.
 function webAddress(value, hosts) {
   try {
     const url = new URL(value);
@@ -64,37 +57,74 @@ function webAddress(value, hosts) {
     if (hosts && !hosts.some((h) => url.hostname === h || url.hostname.endsWith(`.${h}`))) return null;
     return url.href;
   } catch {
-    return null;                     // not a full address at all, for example "github.com/me"
+    return null;
   }
 }
 
-// TODO 1: turn what people type into a tidy list of skills.
-//   Accept a string ("Python, sql , Excel") or an array. Split a string on commas, cleanText()
-//   each skill, drop empty ones, and keep only the first of any repeats, ignoring upper and lower case:
-//   "Python, sql , Excel, python, ,SQL"  ->  ["Python", "sql", "Excel"]
-//   Tip: a Set of skill.toLowerCase() values remembers what you have already kept.
 function normalizeSkills(value) {
-  return [];
+  const items = Array.isArray(value)
+    ? value
+    : typeof value === 'string'
+      ? value.split(',')
+      : [];
+
+  const seen = new Set();
+  const result = [];
+
+  for (const raw of items) {
+    const skill = cleanText(raw);
+    if (!skill) continue;
+    const key = skill.toLowerCase();
+    if (seen.has(key)) continue;
+    seen.add(key);
+    result.push(skill);
+  }
+  return result;
 }
 
-// Check and tidy one form. Returns { errors } (field name -> message) or { profile }.
 function readProfile(body = {}) {
   const errors = {};
 
-  // The name is done, as an example: required, cleaned, with a length limit.
   const name = cleanText(body.name);
   if (name.length < 2) errors.name = 'Enter a name of at least 2 characters.';
   else if (name.length > LIMITS.name) errors.name = `Keep the name to ${LIMITS.name} characters or fewer.`;
 
-  // TODO 2: check the other fields the same way, adding a message to errors for each problem.
-  //   - bio: optional. cleanText() it; at most LIMITS.bio characters.
-  //   - skills: normalizeSkills(body.skills); at most LIMITS.skills skills, each at most LIMITS.skill characters.
-  //   - links: body.links may hold github, linkedin and website, all optional. When one is filled in,
-  //     webAddress() must accept it: github only on ['github.com'], linkedin only on ['linkedin.com'].
-  //     Use the field's own name as the key in errors (errors.github = '...').
-  const bio = '';
-  const skills = [];
+  const bio = cleanText(body.bio);
+  if (bio.length > LIMITS.bio) errors.bio = `Keep the bio to ${LIMITS.bio} characters or fewer.`;
+
+  const rawSkills = normalizeSkills(body.skills);
+  if (rawSkills.length > LIMITS.skills) {
+    errors.skills = `Add at most ${LIMITS.skills} skills.`;
+  }
+  const tooLongSkill = rawSkills.find((s) => s.length > LIMITS.skill);
+  if (tooLongSkill) {
+    errors.skills = `Keep each skill to ${LIMITS.skill} characters or fewer.`;
+  }
+  const skills = rawSkills.slice(0, LIMITS.skills);
+
   const links = {};
+  const rawLinks = body.links && typeof body.links === 'object' ? body.links : {};
+
+  const githubRaw = cleanText(rawLinks.github);
+  if (githubRaw) {
+    const valid = webAddress(githubRaw, ['github.com']);
+    if (!valid) errors.github = 'Enter a valid GitHub URL (https://github.com/...).';
+    else links.github = valid;
+  }
+
+  const linkedinRaw = cleanText(rawLinks.linkedin);
+  if (linkedinRaw) {
+    const valid = webAddress(linkedinRaw, ['linkedin.com']);
+    if (!valid) errors.linkedin = 'Enter a valid LinkedIn URL (https://www.linkedin.com/...).';
+    else links.linkedin = valid;
+  }
+
+  const websiteRaw = cleanText(rawLinks.website);
+  if (websiteRaw) {
+    const valid = webAddress(websiteRaw);
+    if (!valid) errors.website = 'Enter a valid website URL starting with http:// or https://.';
+    else links.website = valid;
+  }
 
   if (Object.keys(errors).length > 0) return { errors };
   return { profile: { name, bio, skills, links } };
@@ -102,7 +132,6 @@ function readProfile(body = {}) {
 
 // ------------------------------------------------------------------ HTML pages
 
-// The frame around every page the server builds (done).
 function pageShell(title, body) {
   return `<!doctype html>
 <html lang="en">
@@ -121,25 +150,42 @@ function pageShell(title, body) {
 </html>`;
 }
 
-// TODO 4: build the card page for one profile. Every value that came from a person goes through
-// escapeHtml(), including link addresses. The finished card looks like this:
-//   <article class="card" style="--card-color: (p.color)">
-//     <div class="card-band"></div>
-//     <div class="avatar" aria-hidden="true">(initials)</div>
-//     <h1 class="card-name">(name)</h1>
-//     <p class="card-bio">(bio)</p>                      only when there is a bio
-//     <ul class="chips"><li>(skill)</li>...</ul>        only when there are skills
-//     <div class="card-links"><a class="card-link" href="(url)" target="_blank"
-//        rel="noopener noreferrer">GitHub</a>...</div>  only when there are links (use LINK_LABELS)
-//   </article>
-// Then return pageShell(`${p.name}: profile card`, cardHtml).
 function renderCardPage(p) {
-  return pageShell('Card coming soon', '<p>TODO 4: build the card here (see server.js).</p>');
+  const bioHtml = p.bio ? `<p class="card-bio">${escapeHtml(p.bio)}</p>` : '';
+
+  const skillsHtml = Array.isArray(p.skills) && p.skills.length
+    ? `<ul class="chips">${p.skills.map((s) => `<li>${escapeHtml(s)}</li>`).join('')}</ul>`
+    : '';
+
+  const linkEntries = p.links && typeof p.links === 'object'
+    ? Object.entries(LINK_LABELS)
+        .map(([key, label]) => {
+          const safeHref = webAddress(p.links[key], key === 'github' ? ['github.com'] : key === 'linkedin' ? ['linkedin.com'] : undefined);
+          if (!safeHref) return '';
+          return `<a class="card-link" href="${escapeHtml(safeHref)}" target="_blank" rel="noopener noreferrer">${escapeHtml(label)}</a>`;
+        })
+        .filter(Boolean)
+    : [];
+
+  const linksHtml = linkEntries.length
+    ? `<div class="card-links">${linkEntries.join('')}</div>`
+    : '';
+
+  const cardHtml = `
+  <article class="card" style="--card-color: ${escapeHtml(p.color)}">
+    <div class="card-band"></div>
+    <div class="avatar" aria-hidden="true">${escapeHtml(p.initials)}</div>
+    <h1 class="card-name">${escapeHtml(p.name)}</h1>
+    ${bioHtml}
+    ${skillsHtml}
+    ${linksHtml}
+  </article>`;
+
+  return pageShell(`${p.name}: profile card`, cardHtml);
 }
 
 // ------------------------------------------------------------------ routes
 
-// The newest cards, for the "Recently made" list on the home page (done).
 app.get('/api/profiles', (req, res) => {
   const list = profiles.all()
     .sort((a, b) => b.createdAt.localeCompare(a.createdAt))
@@ -148,17 +194,26 @@ app.get('/api/profiles', (req, res) => {
   res.json(list);
 });
 
-// Make a card. The page sends { name, bio, skills, links: { github, linkedin, website } }.
 app.post('/api/profiles', (req, res) => {
-  // TODO 3: save a new profile.
-  //   a. const { errors, profile } = readProfile(req.body). When there are errors, answer 400 with
-  //      { error: 'Please fix the marked fields.', fields: errors } so the page can mark each field.
-  //   b. Otherwise add id (crypto.randomUUID()), slug (slugify), initials (initialsOf), color (colorFor)
-  //      and createdAt to the profile, save it, and answer 201 with the profile plus url: `/p/${slug}`.
-  res.status(501).json({ error: 'Not built yet: see TODO 3 in server.js' });
+  const { errors, profile } = readProfile(req.body);
+  if (errors) {
+    return res.status(400).json({ error: 'Please fix the marked fields.', fields: errors });
+  }
+
+  const slug = slugify(profile.name);
+  const record = {
+    id: crypto.randomUUID(),
+    slug,
+    ...profile,
+    initials: initialsOf(profile.name),
+    color: colorFor(profile.name),
+    createdAt: new Date().toISOString()
+  };
+
+  profiles.add(record);
+  return res.status(201).json({ ...record, url: `/p/${slug}` });
 });
 
-// One card as a full HTML page, built on the server: /p/ananya-rao-4f2a (done; it calls renderCardPage).
 app.get('/p/:slug', (req, res) => {
   const profile = profiles.all().find((p) => p.slug === req.params.slug);
   if (!profile) {
